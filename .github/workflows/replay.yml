@@ -1,0 +1,55 @@
+name: Read-only Dependabot replay
+
+on:
+  push:
+    branches: [ci/merge-after-dependabot-ci]
+
+permissions: {}
+
+jobs:
+  evaluate:
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - run_id: '53195940443'
+            expected: ''
+          - run_id: '53195875598'
+            expected: '743'
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    permissions:
+      checks: read
+      statuses: read
+      actions: read
+      contents: read
+      pull-requests: read
+    outputs:
+      pr: ${{ steps.policy.outputs.pr }}
+      sha: ${{ steps.policy.outputs.sha }}
+    steps:
+      # On workflow_run, github.sha is the default branch commit, never the PR.
+      - uses: actions/checkout@d23441a48e516b6c34aea4fa41551a30e30af803 # v6
+        with:
+          ref: ${{ github.sha }}
+          persist-credentials: false
+          sparse-checkout: .github/scripts
+      - id: policy
+        env:
+          GH_TOKEN: ${{ github.token }}
+          CI_RUN_ID: ${{ matrix.run_id }}
+        run: ruby .github/scripts/dependabot.rb
+
+      - name: Assert decision and check the live PR again
+        env:
+          EXPECTED: ${{ matrix.expected }}
+          PR: ${{ steps.policy.outputs.pr }}
+          SHA: ${{ steps.policy.outputs.sha }}
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          test "$PR" = "$EXPECTED"
+          if [[ -z "$PR" ]]; then test -z "$SHA"; exit; fi
+          endpoint="repos/$GITHUB_REPOSITORY/pulls/$PR"
+          gh api "$endpoint" | jq -e --arg sha "$SHA" '
+            .state == "open" and .draft == false and .base.ref == "main" and
+            .head.sha == $sha and .mergeable == true'
