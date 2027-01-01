@@ -1,0 +1,65 @@
+name: Merge Dependabot updates
+
+# This job has write access. Never check out or execute PR code here.
+on:
+  pull_request_target:
+    branches: [main]
+    types: [opened, synchronize, reopened, ready_for_review]
+
+permissions:
+  actions: read
+  contents: write
+  pull-requests: read
+
+concurrency:
+  group: dependabot-merge-${{ github.event.pull_request.number }}
+  cancel-in-progress: true
+
+jobs:
+  merge:
+    if: >-
+      github.event.pull_request.user.login == 'dependabot[bot]' &&
+      github.event.pull_request.head.repo.full_name == github.repository &&
+      startsWith(github.head_ref, 'dependabot/npm_and_yarn/') &&
+      github.event.pull_request.commits == 1 &&
+      !github.event.pull_request.draft
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: dependabot/fetch-metadata@25dd0e34f4fe68f24cc83900b1fe3fe149efef98 # v3.1.0
+        id: metadata
+      - name: Check every update and wait for CI on this commit
+        env:
+          GH_TOKEN: ${{ github.token }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+          PR: ${{ github.event.pull_request.number }}
+          UPDATES: ${{ steps.metadata.outputs.updated-dependencies-json }}
+        run: |
+          set -euo pipefail
+          if ! jq -e 'type == "array" and length > 0 and all(.[];
+            .updateType == "version-update:semver-patch" or
+            .updateType == "version-update:semver-minor")' <<< "$UPDATES"; then
+            echo "Manual review required"
+            exit 0
+          fi
+
+          endpoint="repos/$GITHUB_REPOSITORY/pulls/$PR"
+          gh api "$endpoint/files" | jq -e 'length > 0 and length <= 2 and
+            all(.[]; .status == "modified" and
+            (.filename == "package.json" or .filename == "pnpm-lock.yaml"))'
+
+          while true; do
+            result=$(gh api "repos/$GITHUB_REPOSITORY/actions/workflows/ci.yml/runs?event=pull_request&head_sha=$HEAD_SHA" \
+              --jq '.workflow_runs[0].conclusion // "pending"')
+            case "$result" in
+              success) ;;
+              pending) sleep 20; continue ;;
+              *) echo "CI reported $result"; exit 1 ;;
+            esac
+            break
+          done
+
+          gh api "$endpoint" | jq -e --arg sha "$HEAD_SHA" '
+            .state == "open" and .base.ref == "main" and .head.sha == $sha and
+            .commits == 1 and .draft == false and .mergeable_state == "clean"'
+          gh api --method PUT "$endpoint/merge" -f merge_method=squash -f sha="$HEAD_SHA" | jq -e '.merged'
