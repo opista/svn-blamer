@@ -11,6 +11,8 @@ updates:
       interval: "monthly"
     ignore:
       - dependency-name: "@types/vscode"
+    cooldown:
+      default-days: 7
     groups:
       development:
         dependency-type: development
